@@ -1302,6 +1302,82 @@ class Wp_Houla_Sync {
         return $kg > 0 ? $kg : null;
     }
 
+    /**
+     * Attributes of a variation, readable by a buyer (1.6.14, Trello #856).
+     *
+     * `WC_Product_Variation::get_attributes()` returns, for a GLOBAL attribute
+     * (taxonomy `pa_*`), the SLUG of the term: { "pa_fondo": "fondo-14x12cm-argento" }.
+     * Until 1.6.13 it was sent as is, and Hou.la showed that slug in the
+     * variant list, the product page and the cart instead of « Argento ».
+     *
+     * Key: the attribute's label (`wc_attribute_label`, « Fondo »), also for a
+     * custom attribute whose key WooCommerce stores sanitized (« colore »).
+     * Value: the term NAME for a taxonomy attribute; a custom attribute already
+     * stores the typed value. An empty value (« any ») stays empty. When the
+     * term cannot be found, the slug is kept rather than losing the variant.
+     *
+     * @param array           $attributes Raw attributes, key => slug or value.
+     * @param WC_Product|null $product    Parent product (labels of custom attributes).
+     * @return array<string, string> Label => readable value.
+     */
+    public static function readable_variation_attributes( $attributes, $product = null ) {
+        $out = array();
+        if ( ! is_array( $attributes ) ) {
+            return $out;
+        }
+        foreach ( $attributes as $key => $value ) {
+            $key   = (string) $key;
+            $value = is_scalar( $value ) ? (string) $value : '';
+            if ( '' !== $value && taxonomy_exists( $key ) ) {
+                $term = get_term_by( 'slug', $value, $key );
+                if ( $term && ! is_wp_error( $term ) && '' !== (string) $term->name ) {
+                    $value = (string) $term->name;
+                }
+            }
+            $label = self::decode_entities( wc_attribute_label( $key, $product ) );
+            if ( '' === trim( $label ) || isset( $out[ $label ] ) ) {
+                $label = $key;
+            }
+            $out[ $label ] = self::decode_entities( $value );
+        }
+        return $out;
+    }
+
+    /**
+     * Visible attributes of a product with READABLE values (1.6.14, Trello #856):
+     * `WC_Product_Attribute::get_options()` returns term IDS for a taxonomy
+     * attribute (Hou.la showed « 41 », « 42 »), the typed values otherwise.
+     *
+     * @param WC_Product $product Product.
+     * @return array[] [{ name, options[] }]
+     */
+    public static function readable_product_attributes( $product ) {
+        $formatted = array();
+        foreach ( (array) $product->get_attributes() as $attr ) {
+            if ( ! is_a( $attr, 'WC_Product_Attribute' ) || ! $attr->get_visible() ) {
+                continue;
+            }
+            $options = $attr->get_options();
+            if ( $attr->is_taxonomy() ) {
+                $names = wc_get_product_terms( $product->get_id(), $attr->get_name(), array( 'fields' => 'names' ) );
+                if ( is_array( $names ) && ! empty( $names ) ) {
+                    $options = $names;
+                }
+            }
+            $label = self::decode_entities( wc_attribute_label( $attr->get_name(), $product ) );
+            $formatted[] = array(
+                'name'    => '' !== trim( $label ) ? $label : $attr->get_name(),
+                'options' => array_map( array( __CLASS__, 'decode_entities' ), array_values( (array) $options ) ),
+            );
+        }
+        return $formatted;
+    }
+
+    /** WordPress stores « & » as « &amp; » in term names: Hou.la wants the text. */
+    public static function decode_entities( $text ) {
+        return html_entity_decode( (string) $text, ENT_QUOTES, 'UTF-8' );
+    }
+
     private function format_product( $product ) {
         $data = array(
             'external_id'     => (string) $product->get_id(),
@@ -1417,7 +1493,7 @@ class Wp_Houla_Sync {
                     'sale_price'     => $variation->get_sale_price() !== '' ? (float) $variation->get_sale_price() : null,
                     'stock_quantity' => $variation->get_stock_quantity(),
                     'stock_status'   => $variation->get_stock_status(),
-                    'attributes'     => $variation->get_attributes(),
+                    'attributes'     => self::readable_variation_attributes( $variation->get_attributes(), $product ),
                     'image'          => wp_get_attachment_url( $variation->get_image_id() ) ?: null,
                 );
                 // Weight of the variation (1.6.11). Until 1.6.10 it was never
@@ -1434,20 +1510,9 @@ class Wp_Houla_Sync {
         }
 
         // Attributes (for simple products with visible attributes)
-        $attributes = $product->get_attributes();
-        if ( ! empty( $attributes ) ) {
-            $formatted = array();
-            foreach ( $attributes as $attr ) {
-                if ( is_a( $attr, 'WC_Product_Attribute' ) && $attr->get_visible() ) {
-                    $formatted[] = array(
-                        'name'    => $attr->get_name(),
-                        'options' => $attr->get_options(),
-                    );
-                }
-            }
-            if ( ! empty( $formatted ) ) {
-                $data['attributes'] = $formatted;
-            }
+        $formatted = self::readable_product_attributes( $product );
+        if ( ! empty( $formatted ) ) {
+            $data['attributes'] = $formatted;
         }
 
         // Product identifiers (EAN/GTIN, ISBN) — read from mapped meta keys
