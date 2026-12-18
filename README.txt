@@ -5,7 +5,7 @@ Tags: woocommerce, product sync, order sync, marketplace, live shopping
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.6.13
+Stable tag: 1.6.14
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 WC requires at least: 7.0
@@ -221,6 +221,11 @@ Open an issue on the [GitHub repository](https://github.com/Hou-la/wp-houla/issu
 7. **Shortcode output** - QR code image rendered in post content using the `[wphoula qrcode=1]` shortcode.
 
 == Changelog ==
+
+= 1.6.14 =
+* LES VARIANTES PORTENT LEUR VRAI NOM SUR HOU.LA. Un attribut global WooCommerce (Produits > Attributs) etait envoye avec le slug de son terme (« fondo-14x12cm-argento ») au lieu de son nom (« Argento ») : il s'affichait tel quel dans la fiche, la liste des variantes et le panier. Le nom de l'attribut est aussi celui saisi dans WooCommerce (« Fondo »).
+* Fiche simple : un attribut global visible envoyait les numeros de ses termes au lieu de leurs noms.
+* Apres la mise a jour, relancez la synchronisation de vos produits pour corriger les variantes deja importees.
 
 = 1.6.13 =
 * SECURITE : LA CONNEXION A HOU.LA EST LIEE A L'ESPACE QUE VOUS AVEZ CHOISI. Si les secrets de votre site etaient voles, ils ne donneraient plus acces qu'a cet espace, et plus a tous les espaces de votre compte Hou.la.

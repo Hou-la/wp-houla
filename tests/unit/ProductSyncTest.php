@@ -936,4 +936,130 @@ class ProductSyncTest extends TestCase {
 
         $this->assertSame( array(), $this->calls );
     }
+
+    // ── Readable attribute names and values (1.6.14, Trello #856) ───────
+
+    /**
+     * Boutique WooCommerce à attributs globaux : `pa_fondo` porte des termes
+     * dont le slug répète le produit (fondo-14x12cm-argento) et le nom est
+     * « Argento ». Cas réel : Vasta & Chicche, le 2026-12-18.
+     */
+    private function stubAttributeLookups() {
+        $terms = array(
+            'pa_fondo' => array(
+                'fondo-14x12cm-argento' => 'Argento',
+                'fondo-14x12cm-beige-pitonato' => 'Beige pitonato',
+                'fondo-oro-rosa' => 'Oro &amp; rosa',
+            ),
+        );
+        $labels = array( 'pa_fondo' => 'Fondo', 'colore' => 'Colore', 'pa_sans-libelle' => '' );
+        Functions\when( 'taxonomy_exists' )->alias( function ( $tax ) use ( $terms ) {
+            return isset( $terms[ $tax ] ) || 'pa_sans-libelle' === $tax;
+        } );
+        Functions\when( 'get_term_by' )->alias( function ( $field, $value, $tax ) use ( $terms ) {
+            if ( 'slug' !== $field || ! isset( $terms[ $tax ][ $value ] ) ) {
+                return false;
+            }
+            return (object) array( 'slug' => $value, 'name' => $terms[ $tax ][ $value ] );
+        } );
+        Functions\when( 'is_wp_error' )->justReturn( false );
+        Functions\when( 'wc_attribute_label' )->alias( function ( $name ) use ( $labels ) {
+            return array_key_exists( $name, $labels ) ? $labels[ $name ] : $name;
+        } );
+    }
+
+    public function test_taxonomy_attribute_sends_the_term_name_not_its_slug() {
+        $this->stubAttributeLookups();
+
+        $out = \Wp_Houla_Sync::readable_variation_attributes( array( 'pa_fondo' => 'fondo-14x12cm-argento' ) );
+
+        $this->assertSame( array( 'Fondo' => 'Argento' ), $out );
+    }
+
+    /** Attribut personnalisé : clé assainie par WooCommerce, valeur déjà lisible. */
+    public function test_custom_attribute_sends_its_label_and_typed_value() {
+        $this->stubAttributeLookups();
+
+        $out = \Wp_Houla_Sync::readable_variation_attributes( array( 'colore' => 'Celeste' ) );
+
+        $this->assertSame( array( 'Colore' => 'Celeste' ), $out );
+    }
+
+    /** Valeur vide = « n'importe laquelle » : elle reste vide, sans recherche de terme. */
+    public function test_any_value_stays_empty() {
+        $this->stubAttributeLookups();
+
+        $out = \Wp_Houla_Sync::readable_variation_attributes( array( 'pa_fondo' => '' ) );
+
+        $this->assertSame( array( 'Fondo' => '' ), $out );
+    }
+
+    /** Contre-témoin : terme introuvable, le slug reste plutôt que de perdre la variante. */
+    public function test_unknown_term_keeps_the_slug() {
+        $this->stubAttributeLookups();
+
+        $out = \Wp_Houla_Sync::readable_variation_attributes( array( 'pa_fondo' => 'fondo-disparu' ) );
+
+        $this->assertSame( array( 'Fondo' => 'fondo-disparu' ), $out );
+    }
+
+    /** « & » est stocké « &amp; » par WordPress ; un libellé vide retombe sur la clé. */
+    public function test_entities_are_decoded_and_empty_label_falls_back_to_the_key() {
+        $this->stubAttributeLookups();
+
+        $out = \Wp_Houla_Sync::readable_variation_attributes(
+            array( 'pa_fondo' => 'fondo-oro-rosa', 'pa_sans-libelle' => 'x' )
+        );
+
+        $this->assertSame( array( 'Fondo' => 'Oro & rosa', 'pa_sans-libelle' => 'x' ), $out );
+    }
+
+    /** De bout en bout : la charge utile d'une fiche variable porte les noms. */
+    public function test_variation_payload_carries_readable_attributes() {
+        $this->stubAttributeLookups();
+        $sync = $this->makeSync( array() );
+        Functions\when( 'get_option' )->justReturn( 'g' );
+        $variation = new class() {
+            public function get_attributes() { return array( 'pa_fondo' => 'fondo-14x12cm-beige-pitonato' ); }
+            public function get_weight( $context = 'view' ) { return ''; }
+            public function __call( $name, $args ) { return ''; }
+        };
+        Functions\when( 'wc_get_product' )->justReturn( $variation );
+
+        $data = $this->callPrivate( $sync, 'format_product', $this->makeVariableProduct( 1700, '100', array( 1701 ) ) );
+
+        $this->assertSame( array( 'Fondo' => 'Beige pitonato' ), $data['variations'][0]['attributes'] );
+    }
+
+    /** Fiche simple : un attribut global donnait les IDENTIFIANTS des termes (« 41 »). */
+    public function test_simple_product_taxonomy_attribute_sends_term_names() {
+        $this->stubAttributeLookups();
+        if ( ! class_exists( 'WC_Product_Attribute' ) ) {
+            eval( 'class WC_Product_Attribute { public $n; public $o; public $t; public $v = true;
+                public function __construct( $n, $o, $t ) { $this->n = $n; $this->o = $o; $this->t = $t; }
+                public function get_name() { return $this->n; } public function get_options() { return $this->o; }
+                public function is_taxonomy() { return $this->t; } public function get_visible() { return $this->v; } }' );
+        }
+        $attrs = array(
+            new \WC_Product_Attribute( 'pa_fondo', array( 41, 42 ), true ),
+            new \WC_Product_Attribute( 'colore', array( 'Celeste', 'Nero' ), false ),
+        );
+        $product = new class( $attrs ) {
+            private $a;
+            public function __construct( $a ) { $this->a = $a; }
+            public function get_id() { return 1800; }
+            public function get_attributes() { return $this->a; }
+        };
+        Functions\when( 'wc_get_product_terms' )->justReturn( array( 'Argento', 'Beige pitonato' ) );
+
+        $out = \Wp_Houla_Sync::readable_product_attributes( $product );
+
+        $this->assertSame(
+            array(
+                array( 'name' => 'Fondo', 'options' => array( 'Argento', 'Beige pitonato' ) ),
+                array( 'name' => 'Colore', 'options' => array( 'Celeste', 'Nero' ) ),
+            ),
+            $out
+        );
+    }
 }
